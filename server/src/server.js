@@ -19,7 +19,7 @@ const server = http.createServer(app);
  */
 app.use(
   cors({
-    origin: "http://localhost:5173",
+    origin: "http://localhost:5174",
     methods: ["GET", "POST", "PUT", "DELETE"],
   })
 );
@@ -31,7 +31,7 @@ app.use(express.json());
  */
 const io = new Server(server, {
   cors: {
-    origin: "http://localhost:5173",
+    origin: "http://localhost:5174",
     methods: ["GET", "POST", "PUT", "DELETE"],
   },
 });
@@ -93,6 +93,10 @@ app.get("/test-telemetry", (req, res) => {
     dustRaw: 0,
     dustVoltage: 0,
     dustDensity: 0,
+    airQuality: {
+  score: 24,
+  level: "Good"
+},
   });
 
   res.json({
@@ -167,6 +171,6 @@ app.get("/test-dashboard", (req, res) => {
 /*
  * START SERVER
  */
-server.listen(PORT, () => {
+server.listen(PORT, "0.0.0.0", () => {
   console.log(`Server running on port ${PORT}`);
 });

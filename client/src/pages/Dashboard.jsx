@@ -13,7 +13,7 @@ import socket from "../services/socket";
 import SensorChart from "../components/SensorChart";
 
 const DEVICE_ID = "esp32-air-001";
-const API_BASE = "http://localhost:9000";
+const API_BASE = "http://192.168.1.18:9000";
 
 function SensorCard({ icon, label, value, unit, description }) {
   return (
