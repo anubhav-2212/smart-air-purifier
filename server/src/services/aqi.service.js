@@ -1,15 +1,27 @@
-export function calculateAirQuality(dustDensity, mq135Raw) {
-  const dustScore = Math.min(
-    (Number(dustDensity || 0) / 0.15) * 100,
-    100
-  );
+/**
+ * Calculate Air Quality Index (AQI) using only MQ-135 ADC raw value.
+ * Converts raw ADC value (0 to maxAdc) to a 0-100 scale.
+ *
+ * Default maxAdc is 4095 (standard 12-bit ADC on ESP32),
+ * or configurable via MQ135_MAX_ADC environment variable.
+ */
+export function calculateAirQuality(input1, input2) {
+  // Support calculateAirQuality(mq135Raw, maxAdc) and legacy calculateAirQuality(dustDensity, mq135Raw)
+  let mq135Raw = input1;
+  let maxAdc = 4095;
 
-  const gasScore = Math.min(
-    (Number(mq135Raw || 0) / 2500) * 100,
-    100
-  );
+  if (input2 !== undefined) {
+    if (Number(input2) > 100) {
+      // Legacy signature: calculateAirQuality(dustDensity, mq135Raw)
+      mq135Raw = input2;
+    } else {
+      maxAdc = Number(input2);
+    }
+  }
 
-  const score = Math.round(Math.max(dustScore, gasScore));
+  const max = Number(process.env.MQ135_MAX_ADC || maxAdc || 4095);
+  const raw = Math.max(0, Math.min(Number(mq135Raw || 0), max));
+  const score = Math.round((raw / max) * 100);
 
   let level;
 
@@ -28,4 +40,3 @@ export function calculateAirQuality(dustDensity, mq135Raw) {
     level,
   };
 }
-console.log(calculateAirQuality(0, 598));

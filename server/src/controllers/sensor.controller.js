@@ -40,7 +40,7 @@ export const receiveSensorData = async (req, res) => {
         missingFields,
       });
     }
-    const airQuality = calculateAirQuality(dustDensity, mq135Raw);
+    const airQuality = calculateAirQuality(mq135Raw);
 
 console.log("Air Quality:", airQuality);
 
@@ -105,6 +105,14 @@ export const setFanSpeed = async (req, res) => {
 
     // Store latest fan command
     fanCommands.set(deviceId, speed);
+
+    const io = req.app.get("io");
+    if (io) {
+      io.emit("fan_update", {
+        deviceId,
+        speed,
+      });
+    }
 
     return res.status(200).json({
       success: true,

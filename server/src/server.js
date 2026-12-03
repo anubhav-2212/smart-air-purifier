@@ -7,6 +7,7 @@ import dotenv from "dotenv";
 import sensorRoutes from "./routes/sensor.routes.js";
 import historyRoutes from "./routes/history.routes.js";
 import { connectDB } from "./config/db.js";
+import { calculateAirQuality } from "./services/aqi.service.js";
 
 dotenv.config();
 
@@ -19,7 +20,7 @@ const server = http.createServer(app);
  */
 app.use(
   cors({
-    origin: "http://localhost:5174",
+    origin: "http://localhost:5173",
     methods: ["GET", "POST", "PUT", "DELETE"],
   })
 );
@@ -31,14 +32,14 @@ app.use(express.json());
  */
 const io = new Server(server, {
   cors: {
-    origin: "http://localhost:5174",
+    origin: "http://localhost:5173",
     methods: ["GET", "POST", "PUT", "DELETE"],
   },
 });
 
 app.set("io", io);
 
-const PORT = process.env.PORT || 8000;
+const PORT = process.env.PORT || 9000;
 
 /*
  * API ROUTES
@@ -83,20 +84,18 @@ io.engine.on("connection_error", (err) => {
  */
 app.get("/test-telemetry", (req, res) => {
   const io = req.app.get("io");
+  const mq135Raw = 499;
 
   io.emit("telemetry", {
     deviceId: "esp32-air-001",
     temperature: 26.6,
     humidity: 74.5,
-    mq135Raw: 499,
+    mq135Raw,
     mq135Voltage: 0.402,
     dustRaw: 0,
     dustVoltage: 0,
     dustDensity: 0,
-    airQuality: {
-  score: 24,
-  level: "Good"
-},
+    airQuality: calculateAirQuality(mq135Raw),
   });
 
   res.json({

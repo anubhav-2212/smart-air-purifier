@@ -13,7 +13,8 @@ import socket from "../services/socket";
 import SensorChart from "../components/SensorChart";
 
 const DEVICE_ID = "esp32-air-001";
-const API_BASE = "http://192.168.1.18:9000";
+const API_BASE = "http://10.202.61.123:9000";
+
 
 function SensorCard({ icon, label, value, unit, description }) {
   return (
@@ -47,61 +48,28 @@ function SensorCard({ icon, label, value, unit, description }) {
   );
 }
 
-// function getAirQuality(dustDensity, mq135Raw) {
-//   const dustScore = Math.min(
-//     (Number(dustDensity || 0) / 0.15) * 100,
-//     100
-//   );
-
-//   const gasScore = Math.min(
-//     (Number(mq135Raw || 0) / 2500) * 100,
-//     100
-//   );
-
-//   const score = Math.round(Math.max(dustScore, gasScore));
-
-//   if (score <= 25) {
-//     return {
-//       score,
-//       label: "Good",
-//       description: "Air quality looks good",
-//       className: "bg-emerald-50 text-emerald-700 border-emerald-200",
-//     };
-//   }
-
-//   if (score <= 50) {
-//     return {
-//       score,
-//       label: "Moderate",
-//       description: "Air quality is acceptable",
-//       className: "bg-amber-50 text-amber-700 border-amber-200",
-//     };
-//   }
-
-//   if (score <= 75) {
-//     return {
-//       score,
-//       label: "Poor",
-//       description: "Consider increasing purification",
-//       className: "bg-orange-50 text-orange-700 border-orange-200",
-//     };
-//   }
-
-//   return {
-//     score,
-//     label: "Very Poor",
-//     description: "High pollution detected",
-//     className: "bg-rose-50 text-rose-700 border-rose-200",
-//   };
-// }
-
 export default function Dashboard() {
   const [telemetry, setTelemetry] = useState(null);
-  const [connected, setConnected] = useState(false);
+  const [connected, setConnected] = useState(() => socket.connected);
 
   const [historicalData, setHistoricalData] = useState([]);
   const [liveData, setLiveData] = useState([]);
   const [range, setRange] = useState("7d");
+
+  const [fanMode, setFanMode] = useState("MANUAL");
+  const [fanSpeed, setFanSpeed] = useState(0);
+  const [fanStatus, setFanStatus] = useState("Ready");
+  const [fanLoading, setFanLoading] = useState(false);
+
+  // Smoothed pollution score for stable Auto mode.
+  const [smoothedAirScore, setSmoothedAirScore] = useState(0);
+
+  // Last speed actually sent to the backend.
+  const [appliedFanSpeed, setAppliedFanSpeed] = useState(0);
+
+  const lastAutoCommandRef = useRef(null);
+  const lastAutoCommandTimeRef = useRef(0);
+  const autoRampRef = useRef(null);
 
   /*
    * ------------------------------------------------
@@ -121,9 +89,17 @@ export default function Dashboard() {
     };
 
     const handleTelemetry = (data) => {
-      console.log("LIVE TELEMETRY:", data);
+      if (!data || (data.deviceId && data.deviceId !== DEVICE_ID)) return;
 
+      console.log("LIVE TELEMETRY:", data);
       setTelemetry(data);
+
+      const score = Number(data.airQuality?.score);
+      if (Number.isFinite(score)) {
+        setSmoothedAirScore((previous) =>
+          previous === 0 ? score : Math.round(previous * 0.75 + score * 0.25)
+        );
+      }
 
       const point = {
         time: new Date().toLocaleTimeString([], {
@@ -140,18 +116,28 @@ export default function Dashboard() {
       setLiveData((previous) => [...previous, point].slice(-30));
     };
 
+    const handleFanUpdate = (data) => {
+      if (!data || (data.deviceId && data.deviceId !== DEVICE_ID)) return;
+
+      console.log("LIVE FAN UPDATE:", data);
+      const speed = Number(data.speed);
+      if (Number.isFinite(speed)) {
+        setFanSpeed(speed);
+        setAppliedFanSpeed(speed);
+        setFanStatus(`Set to ${speed}%`);
+      }
+    };
+
     socket.on("connect", handleConnect);
     socket.on("disconnect", handleDisconnect);
     socket.on("telemetry", handleTelemetry);
-
-    if (socket.connected) {
-      setConnected(true);
-    }
+    socket.on("fan_update", handleFanUpdate);
 
     return () => {
       socket.off("connect", handleConnect);
       socket.off("disconnect", handleDisconnect);
       socket.off("telemetry", handleTelemetry);
+      socket.off("fan_update", handleFanUpdate);
     };
   }, []);
 
@@ -179,7 +165,8 @@ export default function Dashboard() {
           return;
         }
 
-        const formattedData = result.data.map((item) => ({
+        const readings = Array.isArray(result.data) ? result.data : [];
+        const formattedData = readings.map((item) => ({
           time: new Date(item.createdAt).toLocaleTimeString([], {
             hour: "2-digit",
             minute: "2-digit",
@@ -192,7 +179,6 @@ export default function Dashboard() {
         }));
 
         setHistoricalData(formattedData);
-        setLiveData([]);
 
         console.log("HISTORICAL DATA:", result);
       } catch (error) {
@@ -207,31 +193,50 @@ export default function Dashboard() {
    * ------------------------------------------------
    * FAN CONTROL
    * ------------------------------------------------
+   * INITIAL FAN STATE FETCH
+   * ------------------------------------------------
    */
 
-  const [fanMode, setFanMode] = useState("MANUAL");
-  const [fanSpeed, setFanSpeed] = useState(0);
-  const [fanStatus, setFanStatus] = useState("Ready");
-  const [fanLoading, setFanLoading] = useState(false);
+  useEffect(() => {
+    let isMounted = true;
 
-  // Smoothed pollution score for stable Auto mode.
-  const [smoothedAirScore, setSmoothedAirScore] = useState(0);
+    const fetchInitialFanSpeed = async () => {
+      try {
+        const response = await fetch(`${API_BASE}/api/fan/${DEVICE_ID}`);
+        if (!response.ok) return;
 
-  // Last speed actually sent to the backend.
-  const [appliedFanSpeed, setAppliedFanSpeed] = useState(0);
+        const result = await response.json();
+        if (
+          result.success &&
+          result.data &&
+          typeof result.data.speed === "number" &&
+          isMounted
+        ) {
+          const speed = Number(result.data.speed);
+          setFanSpeed(speed);
+          setAppliedFanSpeed(speed);
+          setFanStatus(`Set to ${speed}%`);
+        }
+      } catch (error) {
+        console.error("Failed to fetch initial fan speed:", error);
+      }
+    };
 
-  const lastAutoCommandRef = useRef(null);
-  const lastAutoCommandTimeRef = useRef(0);
-  const autoRampRef = useRef(null);
+    fetchInitialFanSpeed();
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   const sendFanCommand = async (speed, source = "manual") => {
     const safeSpeed = Math.max(0, Math.min(100, Math.round(Number(speed))));
 
-    // Prevent duplicate automatic commands.
+    // Prevent duplicate automatic commands within 10s cooldown
     if (
       source === "auto" &&
       lastAutoCommandRef.current === safeSpeed &&
-      Date.now() - lastAutoCommandTimeRef.current < 15000
+      Date.now() - lastAutoCommandTimeRef.current < 10000
     ) {
       return;
     }
@@ -289,10 +294,9 @@ export default function Dashboard() {
   /*
    * SMART AUTO CONTROLLER
    *
-   * - Smooths sensor noise
    * - Uses hysteresis to prevent oscillation
    * - Converts pollution severity into target speed
-   * - Changes speed gradually by 5%
+   * - Debounces automatic speed adjustments to avoid network flooding
    */
 
   const calculateAutoTarget = (score, currentSpeed) => {
@@ -323,33 +327,12 @@ export default function Dashboard() {
     return Math.max(20, Math.min(100, target));
   };
 
-  // Smooth incoming air-quality scores.
+  // Automatically adjust fan speed toward the calculated target using debounce
   useEffect(() => {
-    if (fanMode !== "AUTO" || !telemetry) return;
-
-    const quality = telemetry.airQuality;
-
-if (!quality) return;
-
-    setSmoothedAirScore((previous) => {
-      if (previous === 0) return quality.score;
-
-      // 75% previous + 25% new reading.
-      return previous * 0.75 + quality.score * 0.25;
-    });
-  }, [
-    fanMode,
-    telemetry?.dustDensity,
-    telemetry?.mq135Raw,
-  ]);
-
-  // Gradually move the fan toward the calculated target.
-  useEffect(() => {
-    if (fanMode !== "AUTO" || !telemetry) return;
+    if (fanMode !== "AUTO") return;
 
     const score = Math.round(smoothedAirScore);
-
-    if (!Number.isFinite(score)) return;
+    if (!Number.isFinite(score) || score === 0) return;
 
     const targetSpeed = calculateAutoTarget(
       score,
@@ -358,19 +341,12 @@ if (!quality) return;
 
     if (targetSpeed === appliedFanSpeed) return;
 
-    const difference = targetSpeed - appliedFanSpeed;
-
-    // Maximum 5% change per automatic adjustment.
-    const nextSpeed =
-      appliedFanSpeed +
-      Math.sign(difference) *
-      Math.min(Math.abs(difference), 5);
-
     clearTimeout(autoRampRef.current);
 
+    // Debounce by 2 seconds to ensure air score stability before dispatching
     autoRampRef.current = setTimeout(() => {
-      sendFanCommand(nextSpeed, "auto");
-    }, 1500);
+      sendFanCommand(targetSpeed, "auto");
+    }, 2000);
 
     return () => clearTimeout(autoRampRef.current);
   }, [
@@ -386,7 +362,10 @@ if (!quality) return;
     if (mode === "AUTO") {
       setFanStatus("Auto mode enabled");
       lastAutoCommandRef.current = null;
-      setSmoothedAirScore(0);
+      const initialScore = Number(telemetry?.airQuality?.score);
+      if (Number.isFinite(initialScore)) {
+        setSmoothedAirScore(initialScore);
+      }
     } else {
       setFanStatus("Manual mode enabled");
     }
@@ -413,28 +392,33 @@ if (!quality) return;
 
   const currentData = telemetry || latestHistorical;
 
- const airQuality = currentData?.airQuality
-  ? {
-      score: currentData.airQuality.score,
-      label: currentData.airQuality.level,
-      description:
-        currentData.airQuality.level === "Good"
-          ? "Air quality looks good"
-          : currentData.airQuality.level === "Moderate"
-          ? "Air quality is acceptable"
-          : currentData.airQuality.level === "Poor"
-          ? "Consider increasing purification"
-          : "High pollution detected",
-      className:
-        currentData.airQuality.level === "Good"
-          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-          : currentData.airQuality.level === "Moderate"
-          ? "bg-amber-50 text-amber-700 border-amber-200"
-          : currentData.airQuality.level === "Poor"
-          ? "bg-orange-50 text-orange-700 border-orange-200"
-          : "bg-rose-50 text-rose-700 border-rose-200",
-    }
-  : null;
+  const quality = currentData?.airQuality;
+  const qualityLevel = quality?.level ?? quality?.label;
+
+  const airQuality = quality && Number.isFinite(Number(quality.score))
+    ? {
+        score: Number(quality.score),
+        label: qualityLevel ?? "Unknown",
+        description:
+          qualityLevel === "Good"
+            ? "Air quality looks good"
+            : qualityLevel === "Moderate"
+            ? "Air quality is acceptable"
+            : qualityLevel === "Poor"
+            ? "Consider increasing purification"
+            : qualityLevel === "Very Poor"
+            ? "High pollution detected"
+            : "Air-quality status received from the backend",
+        className:
+          qualityLevel === "Good"
+            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+            : qualityLevel === "Moderate"
+            ? "bg-amber-50 text-amber-700 border-amber-200"
+            : qualityLevel === "Poor"
+            ? "bg-orange-50 text-orange-700 border-orange-200"
+            : "bg-rose-50 text-rose-700 border-rose-200",
+      }
+    : null;
 
   /*
    * ------------------------------------------------
@@ -518,13 +502,13 @@ if (!quality) return;
                     </p>
 
                     <p className="mt-1 text-sm text-slate-500">
-                      Based on dust + MQ-135 readings
+                      Air quality score based on MQ-135 gas sensor readings (0–100 scale)
                     </p>
                   </div>
 
                   <div className="mt-4 flex items-end gap-3 sm:mt-0">
                     <span className="text-6xl font-semibold tracking-tight text-slate-950">
-                      {airQuality.score}
+                      {airQuality?.score ?? "--"}
                     </span>
 
                     <span className="mb-2 text-sm text-slate-400">
@@ -532,15 +516,15 @@ if (!quality) return;
                     </span>
 
                     <span
-                      className={`mb-2 rounded-full border px-3 py-1.5 text-sm font-semibold ${airQuality.className}`}
+                      className={`mb-2 rounded-full border px-3 py-1.5 text-sm font-semibold ${airQuality?.className ?? "bg-slate-100 text-slate-600 border-slate-200"}`}
                     >
-                      {airQuality.label}
+                      {airQuality?.label ?? "Waiting"}
                     </span>
                   </div>
                 </div>
 
                 <p className="mt-4 text-sm text-slate-500">
-                  {airQuality.description}
+                  {airQuality?.description ?? "Waiting for air-quality data"}
                 </p>
               </div>
 
@@ -566,16 +550,28 @@ if (!quality) return;
                 <SensorCard
                   icon={<Activity size={20} />}
                   label="MQ-135 Gas"
-                  value={currentData.mq135Raw}
-                  description={`${currentData.mq135Voltage ?? 0} V sensor output`}
+                  value={currentData.mq135Raw ?? "--"}
+                  description={
+                    currentData.mq135Voltage != null
+                      ? `${Number(currentData.mq135Voltage).toFixed(3)} V sensor output`
+                      : "Raw sensor reading"
+                  }
                 />
 
                 <SensorCard
                   icon={<Wind size={20} />}
                   label="Dust Density"
-                  value={Number(currentData.dustDensity ?? 0).toFixed(3)}
+                  value={
+                    currentData.dustDensity != null
+                      ? Number(currentData.dustDensity).toFixed(3)
+                      : "--"
+                  }
                   unit="mg/m³"
-                  description="GP2Y10 reading"
+                  description={
+                    Number(currentData.dustRaw) >= 4095
+                      ? "Sensor output saturated — check wiring"
+                      : "Estimated GP2Y10 dust density"
+                  }
                 />
 
               </div>
@@ -815,7 +811,9 @@ if (!quality) return;
                       </p>
 
                       <p className="font-semibold text-slate-950">
-                        Not available
+                        {currentData?.rpm != null
+                          ? `${Number(currentData.rpm).toLocaleString()} RPM`
+                          : "Not available"}
                       </p>
                     </div>
                   </div>
