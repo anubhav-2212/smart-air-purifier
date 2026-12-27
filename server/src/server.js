@@ -3,24 +3,56 @@ import http from "http";
 import { Server } from "socket.io";
 import cors from "cors";
 import dotenv from "dotenv";
+import { timingSafeEqual } from "node:crypto";
+import { fileURLToPath } from "url";
 
 import sensorRoutes from "./routes/sensor.routes.js";
 import historyRoutes from "./routes/history.routes.js";
 import { connectDB } from "./config/db.js";
 import { calculateAirQuality } from "./services/aqi.service.js";
 
-dotenv.config();
+dotenv.config({ path: fileURLToPath(new URL("../../.env", import.meta.url)) });
+dotenv.config({ path: fileURLToPath(new URL("../.env", import.meta.url)) });
+
+const hosted = process.env.RENDER === "true" || process.env.VITE_SAME_ORIGIN === "true";
+const demoPassword = process.env.DEMO_PASSWORD;
+if (hosted && !demoPassword) {
+  throw new Error("DEMO_PASSWORD is required for the hosted demo");
+}
+
+const expectedAuthorization = hosted
+  ? Buffer.from(`Basic ${Buffer.from(`demo:${demoPassword}`).toString("base64")}`)
+  : null;
+const appHost = process.env.VITE_APP_HOST || "localhost";
+const clientOrigins = hosted ? [] : ["http://localhost:5173", `http://${appHost}:5173`];
 
 const app = express();
 
 const server = http.createServer(app);
+
+function requireDemoAccess(req, res, next) {
+  const authorization = Buffer.from(req.headers.authorization || "");
+  if (authorization.length === expectedAuthorization.length && timingSafeEqual(authorization, expectedAuthorization)) {
+    return next();
+  }
+
+  res.statusCode = 401;
+  res.setHeader("WWW-Authenticate", 'Basic realm="Air Purifier Demo", charset="UTF-8"');
+  res.end("Sign in to open the air purifier demo.");
+}
+
+app.get("/health", (_req, res) => res.sendStatus(200));
+
+if (hosted) {
+  app.use(requireDemoAccess);
+}
 
 /*
  * EXPRESS CORS
  */
 app.use(
   cors({
-    origin: "http://localhost:5173",
+    origin: clientOrigins,
     methods: ["GET", "POST", "PUT", "DELETE"],
   })
 );
@@ -32,10 +64,14 @@ app.use(express.json());
  */
 const io = new Server(server, {
   cors: {
-    origin: "http://localhost:5173",
+    origin: clientOrigins,
     methods: ["GET", "POST", "PUT", "DELETE"],
   },
 });
+
+if (hosted) {
+  io.engine.use(requireDemoAccess);
+}
 
 app.set("io", io);
 
@@ -50,14 +86,20 @@ app.use("/api", historyRoutes);
 /*
  * ROOT
  */
-app.get("/", (req, res) => {
-  res.send("Hello from the server!");
+if (hosted) {
+  app.use(express.static(fileURLToPath(new URL("../../client/dist/", import.meta.url))));
+} else {
+  app.get("/", (_req, res) => res.send("Hello from the server!"));
+}
+
+app.get("/demo", (req, res) => {
+  res.sendFile(fileURLToPath(new URL("../public/demo.html", import.meta.url)));
 });
 
 /*
  * DATABASE
  */
-connectDB();
+await connectDB();
 
 /*
  * SOCKET CONNECTION

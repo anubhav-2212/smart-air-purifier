@@ -10,10 +10,10 @@ import {
 } from "lucide-react";
 
 import socket from "../services/socket";
+import { API_BASE } from "../services/apiBase.js";
 import SensorChart from "../components/SensorChart";
 
 const DEVICE_ID = "esp32-air-001";
-const API_BASE = "http://10.202.61.123:9000";
 
 
 function SensorCard({ icon, label, value, unit, description }) {
@@ -51,6 +51,9 @@ function SensorCard({ icon, label, value, unit, description }) {
 export default function Dashboard() {
   const [telemetry, setTelemetry] = useState(null);
   const [connected, setConnected] = useState(() => socket.connected);
+  const [demoAir, setDemoAir] = useState({ active: false });
+  const [demoGraphData, setDemoGraphData] = useState([]);
+  const appUpdateVersion = useRef(0);
 
   const [historicalData, setHistoricalData] = useState([]);
   const [liveData, setLiveData] = useState([]);
@@ -111,6 +114,7 @@ export default function Dashboard() {
         humidity: Number(data.humidity ?? 0),
         dustDensity: Number(data.dustDensity ?? 0),
         mq135Raw: Number(data.mq135Raw ?? 0),
+        score: data.airQuality?.score,
       };
 
       setLiveData((previous) => [...previous, point].slice(-30));
@@ -132,14 +136,44 @@ export default function Dashboard() {
     socket.on("disconnect", handleDisconnect);
     socket.on("telemetry", handleTelemetry);
     socket.on("fan_update", handleFanUpdate);
+    const handleDemoAir = (data) => {
+      if (data?.deviceId !== DEVICE_ID) return;
+      appUpdateVersion.current += 1;
+      setDemoAir(data);
+      if (data.active) {
+        setDemoGraphData((previous) => [...previous, {
+          time: new Date().toLocaleTimeString(),
+          score: data.score,
+          mq135Raw: data.mq135Raw,
+          dustDensity: data.dustDensity,
+        }].slice(-30));
+      }
+    };
+    socket.on("demo_air", handleDemoAir);
 
     return () => {
       socket.off("connect", handleConnect);
       socket.off("disconnect", handleDisconnect);
       socket.off("telemetry", handleTelemetry);
       socket.off("fan_update", handleFanUpdate);
+      socket.off("demo_air", handleDemoAir);
     };
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const version = appUpdateVersion.current;
+    fetch(`${API_BASE}/api/demo-air/${DEVICE_ID}`, { signal: controller.signal })
+      .then((response) => response.json())
+      .then((result) => {
+        if (result.success && !controller.signal.aborted && version === appUpdateVersion.current) {
+          setDemoAir(result.data);
+          setDemoGraphData(result.history ?? []);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [connected]);
 
   /*
    * ------------------------------------------------
@@ -167,6 +201,7 @@ export default function Dashboard() {
 
         const readings = Array.isArray(result.data) ? result.data : [];
         const formattedData = readings.map((item) => ({
+          createdAt: item.createdAt,
           time: new Date(item.createdAt).toLocaleTimeString([], {
             hour: "2-digit",
             minute: "2-digit",
@@ -175,6 +210,7 @@ export default function Dashboard() {
           humidity: Number(item.humidity ?? 0),
           dustDensity: Number(item.dustDensity ?? 0),
           mq135Raw: Number(item.mq135Raw ?? 0),
+          score: item.airQuality?.score,
           airQuality: item.airQuality,
         }));
 
@@ -187,7 +223,7 @@ export default function Dashboard() {
     };
 
     fetchHistoricalData();
-  }, [range]);
+  }, [range, demoAir.active, connected]);
 
   /*
    * ------------------------------------------------
@@ -329,7 +365,7 @@ export default function Dashboard() {
 
   // Automatically adjust fan speed toward the calculated target using debounce
   useEffect(() => {
-    if (fanMode !== "AUTO") return;
+    if (fanMode !== "AUTO" || demoAir.active) return;
 
     const score = Math.round(smoothedAirScore);
     if (!Number.isFinite(score) || score === 0) return;
@@ -353,6 +389,7 @@ export default function Dashboard() {
     fanMode,
     smoothedAirScore,
     appliedFanSpeed,
+    demoAir.active,
   ]);
 
   const handleModeChange = (mode) => {
@@ -378,6 +415,7 @@ export default function Dashboard() {
    */
 
   const graphData = [...historicalData, ...liveData].slice(-30);
+  const airGraphData = demoAir.active ? demoGraphData : graphData;
 
   /*
    * ------------------------------------------------
@@ -390,9 +428,17 @@ export default function Dashboard() {
       ? historicalData[historicalData.length - 1]
       : null;
 
-  const currentData = telemetry || latestHistorical;
+  const currentSensorData = telemetry && latestHistorical
+    && Date.parse(latestHistorical.createdAt) > Date.parse(telemetry.createdAt)
+    ? latestHistorical
+    : telemetry || latestHistorical;
+  const currentData = currentSensorData || (demoAir.active ? {} : null);
+  const mq135Raw = demoAir.active ? demoAir.mq135Raw : currentData?.mq135Raw;
+  const dustDensity = demoAir.active ? demoAir.dustDensity : currentData?.dustDensity;
 
-  const quality = currentData?.airQuality;
+  const quality = demoAir.active
+    ? demoAir.airQuality
+    : currentData?.measuredAirQuality ?? currentData?.airQuality;
   const qualityLevel = quality?.level ?? quality?.label;
 
   const airQuality = quality && Number.isFinite(Number(quality.score))
@@ -502,8 +548,9 @@ export default function Dashboard() {
                     </p>
 
                     <p className="mt-1 text-sm text-slate-500">
-                      Air quality score based on MQ-135 gas sensor readings (0–100 scale)
+                      {demoAir.active ? "MQ-135 and dust estimate (0–100)" : "MQ-135 gas sensor estimate (0–100)"}
                     </p>
+                    {demoAir.active && <p className="mt-2 text-sm font-semibold text-violet-700">App control active</p>}
                   </div>
 
                   <div className="mt-4 flex items-end gap-3 sm:mt-0">
@@ -534,7 +581,7 @@ export default function Dashboard() {
                 <SensorCard
                   icon={<Thermometer size={20} />}
                   label="Temperature"
-                  value={Number(currentData.temperature ?? 0).toFixed(1)}
+                  value={currentData.temperature == null ? "--" : Number(currentData.temperature).toFixed(1)}
                   unit="°C"
                   description="Current temperature"
                 />
@@ -542,7 +589,7 @@ export default function Dashboard() {
                 <SensorCard
                   icon={<Droplets size={20} />}
                   label="Humidity"
-                  value={Number(currentData.humidity ?? 0).toFixed(1)}
+                  value={currentData.humidity == null ? "--" : Number(currentData.humidity).toFixed(1)}
                   unit="%"
                   description="Relative humidity"
                 />
@@ -550,9 +597,9 @@ export default function Dashboard() {
                 <SensorCard
                   icon={<Activity size={20} />}
                   label="MQ-135 Gas"
-                  value={currentData.mq135Raw ?? "--"}
+                  value={mq135Raw ?? "--"}
                   description={
-                    currentData.mq135Voltage != null
+                    !demoAir.active && currentData.mq135Voltage != null
                       ? `${Number(currentData.mq135Voltage).toFixed(3)} V sensor output`
                       : "Raw sensor reading"
                   }
@@ -562,15 +609,15 @@ export default function Dashboard() {
                   icon={<Wind size={20} />}
                   label="Dust Density"
                   value={
-                    currentData.dustDensity != null
-                      ? Number(currentData.dustDensity).toFixed(3)
+                    dustDensity != null
+                      ? Number(dustDensity).toFixed(3)
                       : "--"
                   }
                   unit="mg/m³"
                   description={
-                    Number(currentData.dustRaw) >= 4095
+                    !demoAir.active && Number(currentData.dustRaw) >= 4095
                       ? "Sensor output saturated — check wiring"
-                      : "Estimated GP2Y10 dust density"
+                      : "Particle density estimate"
                   }
                 />
 
@@ -635,7 +682,7 @@ export default function Dashboard() {
                 />
 
                 <SensorChart
-                  data={graphData}
+                  data={airGraphData}
                   dataKey="dustDensity"
                   title="Dust Density"
                   unit="mg/m³"
@@ -643,11 +690,13 @@ export default function Dashboard() {
                 />
 
                 <SensorChart
-                  data={graphData}
+                  data={airGraphData}
                   dataKey="mq135Raw"
-                  title="MQ-135 Gas Index"
+                  title="MQ-135 Raw Reading"
                   color="#a855f7"
                 />
+
+                <SensorChart data={airGraphData} dataKey="score" title="Air Quality Score" color="#7c3aed" />
 
               </div>
             </section>
@@ -811,8 +860,8 @@ export default function Dashboard() {
                       </p>
 
                       <p className="font-semibold text-slate-950">
-                        {currentData?.rpm != null
-                          ? `${Number(currentData.rpm).toLocaleString()} RPM`
+                        {telemetry?.rpm != null
+                          ? `${Number(telemetry.rpm).toLocaleString()} RPM`
                           : "Not available"}
                       </p>
                     </div>

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Air Purifier App Control</title>
+  <style>
+    body{font-family:system-ui,sans-serif;background:#f4f6fb;color:#142033;margin:0;padding:24px}
+    main{max-width:420px;margin:30px auto;background:white;border-radius:24px;padding:24px;box-shadow:0 12px 40px #14203318}
+    .badge{display:inline-block;background:#ede9fe;color:#5b21b6;border-radius:999px;padding:7px 12px;font-size:12px;font-weight:800;letter-spacing:.06em}
+    h1{margin:16px 0 8px;font-size:28px}p{color:#59677a;line-height:1.5}
+    input[type=number]{box-sizing:border-box;width:100%;font-size:32px;padding:12px;border:1px solid #cbd5e1;border-radius:12px}
+    label{display:block;margin:14px 0 6px}
+    button{border:0;border-radius:12px;padding:14px;font-size:16px;font-weight:700;background:#e2e8f0;color:#142033}
+    button.primary{width:100%;background:#4f46e5;color:white;margin-top:12px}
+    button.off{width:100%;background:#f1f5f9;margin-top:10px}
+    #status{min-height:24px;font-weight:600}
+  </style>
+</head>
+<body>
+  <main>
+    <span class="badge">APP CONTROL</span>
+    <h1>Air quality control</h1>
+    <p>Apply your values to the dashboard. The air-quality score and automatic fan target are calculated from these inputs.</p>
+    <label for="mq135Raw">MQ-135 raw value (0–4095)</label>
+    <input id="mq135Raw" type="number" min="0" max="4095" step="1" value="2000" />
+    <label for="dustDensity">Dust density (mg/m³, 0–5.4)</label>
+    <input id="dustDensity" type="number" min="0" max="5.4" step="0.001" value="0.05" />
+    <button id="apply" class="primary" type="button">Apply Input</button>
+    <button id="off" class="off" type="button">Return to sensor input</button>
+    <p id="status" role="status"></p>
+  </main>
+  <script>
+    const deviceId = "esp32-air-001";
+    const mq135Raw = document.getElementById("mq135Raw");
+    const dustDensity = document.getElementById("dustDensity");
+    const status = document.getElementById("status");
+    const apply = document.getElementById("apply");
+    const off = document.getElementById("off");
+    async function update(active) {
+      if (active && (!mq135Raw.reportValidity() || !dustDensity.reportValidity())) return;
+      if (active && (!mq135Raw.value || !dustDensity.value)) {
+        status.textContent = "Enter both values before applying input.";
+        return;
+      }
+      apply.disabled = off.disabled = true;
+      status.textContent = "Sending…";
+      try {
+        const response = await fetch("/api/demo-air", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deviceId, active, mq135Raw: mq135Raw.valueAsNumber, dustDensity: dustDensity.valueAsNumber }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message || "Request failed");
+        status.textContent = active ? `Air quality score ${result.data.score}/100. Fan target ${result.fan?.speed ?? 0}%.` : "Sensor input restored.";
+      } catch (error) {
+        status.textContent = `Could not apply the change. ${error.message}`;
+      } finally {
+        apply.disabled = off.disabled = false;
+      }
+    }
+    apply.onclick = () => update(true);
+    off.onclick = () => update(false);
+    fetch(`/api/demo-air/${deviceId}`)
+      .then(response => response.json())
+      .then(({ data }) => {
+        if (!data?.active) return;
+        mq135Raw.value = data.mq135Raw;
+        dustDensity.value = data.dustDensity;
+        status.textContent = `App control active. Air quality score ${data.score}/100.`;
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>

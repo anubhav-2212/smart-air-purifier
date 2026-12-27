@@ -17,11 +17,13 @@ export default function SensorChart({
 }) {
   const latestValue =
     data?.length > 0
-      ? Number(data[data.length - 1]?.[dataKey] ?? 0)
-      : 0;
+      ? data[data.length - 1]?.[dataKey]
+      : undefined;
 
   const formattedValue =
-    latestValue < 1
+    !Number.isFinite(latestValue)
+      ? "—"
+      : latestValue < 1
       ? latestValue.toFixed(3)
       : latestValue.toFixed(1);
 
@@ -41,7 +43,7 @@ export default function SensorChart({
               className="text-[11px] font-semibold uppercase tracking-[0.18em]"
               style={{ color }}
             >
-              Live monitoring
+              Monitoring
             </p>
           </div>
 

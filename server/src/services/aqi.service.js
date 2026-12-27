@@ -23,6 +23,17 @@ export function calculateAirQuality(input1, input2) {
   const raw = Math.max(0, Math.min(Number(mq135Raw || 0), max));
   const score = Math.round((raw / max) * 100);
 
+  return describeAirQuality(score);
+}
+
+// Prototype scale: 0.20 mg/m³ maps to 100. The higher input sets the score.
+export function calculateAppAirQuality(mq135Raw, dustDensity) {
+  const gasScore = calculateAirQuality(mq135Raw).score;
+  const dustScore = Math.round(Math.min(1, dustDensity / 0.20) * 100);
+  return describeAirQuality(Math.max(gasScore, dustScore));
+}
+
+function describeAirQuality(score) {
   let level;
 
   if (score <= 25) {

@@ -1,6 +1,7 @@
 import { io } from "socket.io-client";
+import { API_BASE } from "./apiBase.js";
 
-const socket = io("http://192.168.1.17:9000");
+const socket = io(API_BASE || undefined);
 
 
 export default socket;
