@@ -21,54 +21,62 @@
   <main>
     <span class="badge">APP CONTROL</span>
     <h1>Air quality control</h1>
-    <p>Apply your values to the dashboard. The air-quality score and automatic fan target are calculated from these inputs.</p>
+    <p>Send an AQI score to update the dashboard and automatic fan target. Send MQ-135 and dust density together.</p>
+    <label for="score">AQI score (0–100)</label>
+    <input id="score" type="number" min="0" max="100" step="1" value="60" required />
+    <button class="primary" data-input="score" type="button">Send AQI</button>
     <label for="mq135Raw">MQ-135 raw value (0–4095)</label>
-    <input id="mq135Raw" type="number" min="0" max="4095" step="1" value="2000" />
+    <input id="mq135Raw" type="number" min="0" max="4095" step="1" value="2000" required />
     <label for="dustDensity">Dust density (mg/m³, 0–5.4)</label>
-    <input id="dustDensity" type="number" min="0" max="5.4" step="0.001" value="0.05" />
-    <button id="apply" class="primary" type="button">Apply Input</button>
-    <button id="off" class="off" type="button">Return to sensor input</button>
+    <input id="dustDensity" type="number" min="0" max="5.4" step="0.001" value="0.05" required />
+    <button class="primary" data-input="sensors" type="button">Send MQ-135 and Dust</button>
+    <button id="off" class="off" type="button">Return to Sensor Input</button>
     <p id="status" role="status"></p>
   </main>
   <script>
     const deviceId = "esp32-air-001";
-    const mq135Raw = document.getElementById("mq135Raw");
-    const dustDensity = document.getElementById("dustDensity");
     const status = document.getElementById("status");
-    const apply = document.getElementById("apply");
-    const off = document.getElementById("off");
-    async function update(active) {
-      if (active && (!mq135Raw.reportValidity() || !dustDensity.reportValidity())) return;
-      if (active && (!mq135Raw.value || !dustDensity.value)) {
-        status.textContent = "Enter both values before applying input.";
-        return;
+    const buttons = [...document.querySelectorAll("main button")];
+    async function update(action) {
+      const body = { deviceId, active: Boolean(action) };
+      const fields = action === "sensors" ? ["mq135Raw", "dustDensity"] : action ? [action] : [];
+      for (const field of fields) {
+        const input = document.getElementById(field);
+        if (!input.reportValidity()) return;
+        body[field] = input.valueAsNumber;
       }
-      apply.disabled = off.disabled = true;
+      buttons.forEach(button => { button.disabled = true; });
       status.textContent = "Sending…";
       try {
         const response = await fetch("/api/demo-air", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ deviceId, active, mq135Raw: mq135Raw.valueAsNumber, dustDensity: dustDensity.valueAsNumber }),
+          body: JSON.stringify(body),
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.message || "Request failed");
-        status.textContent = active ? `Air quality score ${result.data.score}/100. Fan target ${result.fan?.speed ?? 0}%.` : "Sensor input restored.";
+        if (action === "score") {
+          status.textContent = `AQI ${result.data.score}/100. Fan target ${result.fan?.speed ?? 0}%.`;
+        } else if (action === "sensors") {
+          status.textContent = "MQ-135 and dust density sent.";
+        } else {
+          status.textContent = "Sensor input restored.";
+        }
       } catch (error) {
         status.textContent = `Could not apply the change. ${error.message}`;
       } finally {
-        apply.disabled = off.disabled = false;
+        buttons.forEach(button => { button.disabled = false; });
       }
     }
-    apply.onclick = () => update(true);
-    off.onclick = () => update(false);
+    buttons.forEach(button => { button.onclick = () => update(button.dataset.input); });
     fetch(`/api/demo-air/${deviceId}`)
       .then(response => response.json())
       .then(({ data }) => {
         if (!data?.active) return;
-        mq135Raw.value = data.mq135Raw;
-        dustDensity.value = data.dustDensity;
-        status.textContent = `App control active. Air quality score ${data.score}/100.`;
+        for (const field of ["score", "mq135Raw", "dustDensity"]) {
+          if (data[field] != null) document.getElementById(field).value = data[field];
+        }
+        status.textContent = "App control active.";
       })
       .catch(() => {});
   </script>

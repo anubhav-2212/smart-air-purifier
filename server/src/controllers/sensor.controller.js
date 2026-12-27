@@ -158,7 +158,7 @@
 // };
 
 import SensorReading from "../models/SensorReading.model.js";
-import { calculateAirQuality, calculateAppAirQuality } from "../services/aqi.service.js";
+import { calculateAirQuality, describeAirQuality } from "../services/aqi.service.js";
 
 // Stores { speed: number, mode: "AUTO" | "MANUAL" } per deviceId
 const fanState = new Map();
@@ -171,29 +171,42 @@ export const getDemoAir = (req, res) => {
 };
 
 export const setDemoAir = (req, res) => {
-  const { deviceId, active, mq135Raw, dustDensity } = req.body ?? {};
+  const { deviceId, active, score, mq135Raw, dustDensity } = req.body ?? {};
+  const hasScore = score !== undefined;
+  const hasMq135 = mq135Raw !== undefined;
+  const hasDust = dustDensity !== undefined;
   if (!deviceId || typeof active !== "boolean" || (active && (
-    !Number.isInteger(mq135Raw) || mq135Raw < 0 || mq135Raw > 4095 ||
-    typeof dustDensity !== "number" || !Number.isFinite(dustDensity) || dustDensity < 0 || dustDensity > 5.4
+    (!hasScore && !hasMq135 && !hasDust) ||
+    (hasScore && (!Number.isInteger(score) || score < 0 || score > 100)) ||
+    (hasMq135 && (!Number.isInteger(mq135Raw) || mq135Raw < 0 || mq135Raw > 4095)) ||
+    (hasDust && (!Number.isFinite(dustDensity) || dustDensity < 0 || dustDensity > 5.4))
   ))) {
-    return res.status(400).json({ success: false, message: "Provide deviceId, active, MQ-135 raw 0–4095, and dust density 0–5.4" });
+    return res.status(400).json({ success: false, message: "Provide deviceId, active, and an input in range: AQI 0–100, MQ-135 0–4095, or dust density 0–5.4" });
   }
-  const airQuality = active ? calculateAppAirQuality(mq135Raw, dustDensity) : null;
-  const data = active
-    ? { active: true, score: airQuality.score, airQuality, mq135Raw, dustDensity, source: "APP CONTROL" }
-    : { active: false };
-  const wasActive = demoAirState.get(deviceId)?.active;
-  demoAirState.set(deviceId, data);
+  const previous = demoAirState.get(deviceId);
+  const data = active ? { ...previous, active: true, source: "APP CONTROL" } : { active: false };
+  let point;
   if (active) {
-    const { score } = airQuality;
+    point = { time: new Date().toLocaleTimeString() };
+    if (hasScore) {
+      data.score = point.score = score;
+      data.airQuality = describeAirQuality(score);
+    }
+    if (hasMq135) data.mq135Raw = point.mq135Raw = mq135Raw;
+    if (hasDust) data.dustDensity = point.dustDensity = dustDensity;
     const history = demoHistory.get(deviceId) ?? [];
-    demoHistory.set(deviceId, [...history, { score, mq135Raw, dustDensity, time: new Date().toLocaleTimeString() }].slice(-30));
+    demoHistory.set(deviceId, [...history, point].slice(-90));
+  } else {
+    demoHistory.delete(deviceId);
+  }
+  demoAirState.set(deviceId, data);
+  if (active && hasScore) {
     const current = fanState.get(deviceId) ?? { speed: 0, mode: "AUTO" };
     current.mode = "AUTO";
     current.speed = calculateHysteresisSpeed(score, current.speed);
     fanState.set(deviceId, current);
     req.app.get("io")?.emit("fan_update", { deviceId, ...current });
-  } else if (wasActive) {
+  } else if (!active && previous?.airQuality) {
     const current = fanState.get(deviceId);
     const latest = lastSensorScore.get(deviceId);
     if (current?.mode === "AUTO" && latest && Date.now() - latest.receivedAt < 30000) {
@@ -201,7 +214,7 @@ export const setDemoAir = (req, res) => {
       req.app.get("io")?.emit("fan_update", { deviceId, ...current });
     }
   }
-  req.app.get("io")?.emit("demo_air", { deviceId, ...data });
+  req.app.get("io")?.emit("demo_air", { deviceId, ...data, point });
   return res.json({ success: true, data, fan: fanState.get(deviceId) ?? null });
 };
 
@@ -282,7 +295,7 @@ export const receiveSensorData = async (req, res) => {
     const current = fanState.get(deviceId) ?? { speed: 0, mode: "AUTO" };
 
     // Apply hysteresis only in AUTO mode
-    if (current.mode === "AUTO" && !demoAir?.active) {
+    if (current.mode === "AUTO" && !demoAir?.airQuality) {
       const nextSpeed = calculateHysteresisSpeed(measuredAirQuality.score, current.speed);
       if (nextSpeed !== current.speed) {
         current.speed = nextSpeed;
